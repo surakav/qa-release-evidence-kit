@@ -1,0 +1,1 @@
+<testsuite name="Checkout"><testcase name="[SHOP-101] Valid credentials"/><testcase name="[SHOP-103] Deny private access"><failure message="Confidential log omitted from bundle"/></testcase></testsuite>

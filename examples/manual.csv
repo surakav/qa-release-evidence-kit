@@ -1,0 +1,4 @@
+id,title,status,requirement_ids,platform,framework
+M1,Check sign in,passed,SHOP-101,Web,Manual
+M2,End session,passed,SHOP-102,Web,Manual
+M3,Private view,failed,SHOP-103,Mobile,Manual

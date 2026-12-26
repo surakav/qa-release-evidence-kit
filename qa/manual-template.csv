@@ -1,0 +1,4 @@
+id,title,status,requirement_ids,platform,framework,environment,notes
+UAT-01,Select the Fix Version and verify its issue scope,NotExecuted,DEMO-7,Web,Manual,Jira,Record reviewer and time
+UAT-02,Confirm newest CI build matches Actions,NotExecuted,DEMO-6,Web,Manual,Jira,Record build and time
+UAT-03,Export and compare issue keys and totals,NotExecuted,DEMO-7,Web,Manual,Jira,Record reviewer and time

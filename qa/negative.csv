@@ -1,0 +1,7 @@
+id,title,status,requirement_ids,risk,framework
+SIM-1,Synthetic critical failure,Failed,DEMO-6,Critical,Simulated
+SIM-2,Synthetic retry,Flaky,DEMO-7,Medium,Simulated
+SIM-3,Synthetic missing environment,Blocked,DEMO-7,High,Simulated
+SIM-4,Synthetic skipped case,Skipped,DEMO-6,Low,Simulated
+SIM-5,Synthetic unclear outcome,unknown,DEMO-7,Low,Simulated
+SIM-6,Synthetic unlinked pass,Passed,,Low,Simulated

@@ -1,0 +1,4 @@
+id,title,status,test_level,execution_type,requirement_ids,environment,notes
+SIT-M-01,Verify order transfer between the source and receiving systems,NotExecuted,sit,manual,,Staging,Record actual result and Jira issue key
+SIT-M-02,Verify reconciliation after a downstream retry,NotExecuted,sit,manual,,Staging,Record actual result and Jira issue key
+UAT-M-01,Confirm the order journey meets the acceptance criteria,NotExecuted,uat,manual,,Staging,Record reviewer and Jira issue key

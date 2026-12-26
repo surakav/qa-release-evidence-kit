@@ -1,0 +1,19 @@
+# Registration adds the publisher’s own app ID.
+modules:
+  jira:projectPage:
+    - key: release-evidence
+      title: Release Evidence
+      resource: dashboard
+      layout: blank
+resources:
+  - key: dashboard
+    path: static
+permissions:
+  scopes:
+    - read:jira-work
+  content:
+    styles:
+      - unsafe-inline
+app:
+  runtime:
+    name: nodejs24.x

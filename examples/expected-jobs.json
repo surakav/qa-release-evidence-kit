@@ -1,0 +1,6 @@
+[
+  { "provider": "GitHub Actions", "job": "unit" },
+  { "provider": "GitHub Actions", "job": "integration" },
+  { "provider": "GitHub Actions", "job": "e2e" },
+  { "provider": "Manual review", "job": "sit-review" }
+]

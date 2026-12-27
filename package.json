@@ -10,9 +10,12 @@
     "build": "node scripts/build.mjs",
     "preview": "node scripts/preview.mjs",
     "test": "node --test tests/*.test.mjs",
+    "privacy:check": "node scripts/privacy-check.mjs",
+    "privacy:hooks": "node scripts/install-hooks.mjs",
     "publishCI": "node scripts/ci.mjs",
     "check": "npm test && npm run build",
-    "qa": "npm run check && playwright test --config qa/playwright.config.mjs"
+    "qa": "npm run check && playwright test --config qa/playwright.config.mjs",
+    "walkthrough": "npm run build && node qa/record-walkthrough.mjs"
   },
   "dependencies": {
     "@forge/bridge": "7.5.1",

@@ -1,5 +1,11 @@
 import { plan } from "./vmodel.mjs";
 import { readShared, MAX_BUNDLE_BYTES, records } from "./bundle.mjs";
+import {
+  MAX_RUN_ATTACHMENTS,
+  MAX_RELEASE_BYTES,
+  RUN_SCHEMA,
+  reconcileRuns,
+} from "./ingestion.mjs";
 export const LIMIT = MAX_BUNDLE_BYTES;
 export const MAX_ISSUES = 2000;
 const id = (x) => {
@@ -97,7 +103,7 @@ export function jira(request) {
       ],
     );
   }
-  async function ci(projectId, versionId) {
+  async function ci(projectId, versionId, { build = "" } = {}) {
     const tickets = await search(
       "project = " +
         id(projectId) +
@@ -126,6 +132,45 @@ export function jira(request) {
           Number(b.id) - Number(a.id),
       );
     if (!attachments.length) return { key: ticket.key };
+    const runs = attachments.filter((a) =>
+      a.filename.startsWith(prefix + "run-"),
+    );
+    if (runs.length) {
+      if (runs.length > MAX_RUN_ATTACHMENTS ||
+          runs.some((a) => !Number.isFinite(a.size) || a.size < 0 ||
+            a.size > LIMIT || !Number.isFinite(Date.parse(a.created))) ||
+          runs.reduce((total, a) => total + a.size, 0) > MAX_RELEASE_BYTES)
+        throw Error("Shared runs exceed the release limits or have invalid metadata.");
+      const inputs = [];
+      let rejected = 0;
+      for (let start = 0; start < runs.length; start += 4) {
+        const batch = await Promise.all(runs.slice(start, start + 4).map(async (a) => {
+          try {
+            const value = await json("attachment/content/" + id(a.id) + "?redirect=false");
+            if (value?.schema !== RUN_SCHEMA) throw Error("Invalid run schema.");
+            // Validate every attachment even when it belongs to a different build.
+            reconcileRuns([value], projectId, versionId);
+            return value;
+          } catch {
+            return null;
+          }
+        }));
+        rejected += batch.filter((value) => !value).length;
+        inputs.push(...batch.filter(Boolean));
+      }
+      if (!inputs.length) throw Error("Shared runs could not be read or verified.");
+      const result = reconcileRuns(inputs, projectId, versionId, build);
+      if (rejected) result.file.ingestionWarnings.push(
+        "Some shared runs could not be read or verified. Review the evidence issue.",
+      );
+      return {
+        ...result,
+        key: ticket.key,
+        author: "Independent job uploads",
+        created: result.ranAt,
+        file: { ...result.file, locked: true, fingerprint: "shared:" + result.build },
+      };
+    }
     const a = attachments[0];
     if (attachments.some((x) => !Number.isFinite(Date.parse(x.created))))
       throw Error("Invalid attachment date. Review the CI ticket.");
@@ -135,6 +180,8 @@ export function jira(request) {
       "attachment/content/" + id(a.id) + "?redirect=false",
     );
     const file = readBundle(bundle, projectId, versionId, a.filename);
+    if (build && bundle.build !== build)
+      throw Error("No evidence matches the selected build.");
     file.formatName = "Jira CI · " + ticket.key + " · " + bundle.build;
     return {
       file,
@@ -169,7 +216,10 @@ export function refineSharedScope(file, items) {
         return visible.length ? [{ ...source, tests: records(visible) }] : [];
       })
     : file.sources;
-  return { ...file, tests, sources, excluded };
+  const history = file.history?.filter((entry) =>
+    entry.requirements.every((key) => keys.has(key)),
+  );
+  return { ...file, tests, sources, history, excluded };
 }
 
 export function defaultRisk(priority) {
@@ -220,6 +270,8 @@ export function assess(run, release) {
       "Remove rejected inputs or retry with corrected reports before sign-off.",
     );
   if (release.ci?.file) {
+    for (const warning of release.ci.file.ingestionWarnings || [])
+      review("Shared evidence needs review", warning);
     const time = Date.parse(release.ci.ranAt);
     const oldest = Math.min(
       time,

@@ -1823,3 +1823,38 @@ dialog .actions {
 .drop-area:focus-within {
   outline: 2px solid var(--blue);
 }
+.onboarding {
+  margin-block: 20px;
+  padding: 22px;
+}
+.onboarding h2 {
+  margin: 0 0 8px;
+}
+.onboarding p {
+  max-width: 760px;
+  color: var(--muted);
+}
+.shared-build {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.shared-build select {
+  max-width: 100%;
+}
+.execution-history {
+  margin-block: 20px;
+}
+.execution-history summary {
+  color: var(--blue);
+  font-weight: 600;
+  cursor: pointer;
+}
+.execution-history td {
+  overflow-wrap: anywhere;
+}
+.execution-history ul {
+  padding-left: 22px;
+}

@@ -1,4 +1,6 @@
-# CI evidence in three steps
+# Combined evidence artifacts
+
+For independent job uploads and automatic consolidation, use [CI uploads in three steps](incremental-ci.md). The examples below retain the combined-artifact workflow for existing users.
 
 1. **Run your tests and collect the reports.** Configure each runner to produce a supported format and retain failed runs. Include the Jira issue key in the test names or report metadata. Use the same release build ID across jobs and capture the actual execution time.
 2. **Build one evidence artifact.** In a trusted packaging job, check out the candidate source and copy the downloaded reports into its working directory. Set `JIRA_PROJECT_ID`, `JIRA_VERSION_ID`, `BUILD_ID` and `EVIDENCE_RUN_AT` before bundling. Use the numeric Jira IDs from **CI setup**. Run the same command on every provider:

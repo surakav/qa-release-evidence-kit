@@ -10,7 +10,6 @@ import { SAMPLES as templates } from "./samples.mjs";
 import { LEVELS, MODES, applyPlan } from "./vmodel.mjs";
 import {
   hasBundleShape,
-  readShared,
   reconcileReportScope,
   executionTime,
   makeSharedBundle,
@@ -25,6 +24,8 @@ import {
   refineSharedScope,
 } from "./jira.mjs";
 import { project, request, preview, openIssue } from "jira-host";
+import * as sampleHost from "../examples/preview.mjs";
+import { makeRun, readEvidence } from "./ingestion.mjs";
 const SAMPLES = [
   {
     label: "Blank manual test template",
@@ -35,7 +36,9 @@ const SAMPLES = [
   },
   ...templates.filter((x) => x.format !== "requirements"),
 ];
-const api = jira(request);
+let api = jira(request);
+let sampleMode = false;
+let jiraVersion = "";
 const $ = (id) => document.getElementById(id);
 let stageSettings = "";
 let staged = [],
@@ -47,7 +50,6 @@ let files = [],
   release,
   space,
   versions = [];
-const demo = preview;
 const statuses = {
   Passed: "#119e79",
   Failed: "#e3505b",
@@ -68,7 +70,10 @@ function updateTitle() {
     ? "Release date " + release.version.releaseDate
     : "Unscheduled";
   $("mode").textContent = release.version.released ? "Released" : "Unreleased";
-  $("demoTag").hidden = !preview;
+  $("demoTag").hidden = !(preview || sampleMode);
+  $("trySample").hidden = preview || sampleMode;
+  $("exitSample").hidden = !sampleMode;
+  $("onboarding").hidden = Boolean(release.ci?.file || files.some((f) => !f.locked));
   $("scopeCount").textContent = count(
     release.items.length,
     "visible Jira issue",
@@ -101,6 +106,17 @@ function updateTitle() {
   $("reset").disabled = !files.some((f) => !f.locked) && !release.importError;
   $("sourceBadge").textContent = count(activeFiles().length, "source");
   $("saveBundle").disabled = !local;
+  $("saveRun").disabled = !local;
+  $("useSharedBuild").hidden = !ci?.file?.buildStartedAt;
+  const builds = ci?.builds || [];
+  $("sharedBuildRow").hidden = !builds.length || Boolean(local);
+  $("sharedBuild").replaceChildren(...builds.map((b) => new Option(b.build, b.build)));
+  $("sharedBuild").value = ci?.build || "";
+  const expected = ci?.file?.jobs || [];
+  $("sharedSummary").textContent = expected.length
+    ? expected.filter((j) => ["Received", "Arrived late"].includes(j.state)).length +
+      " of " + expected.length + " expected jobs received"
+    : "Expected jobs are unconfigured";
 }
 const css = (s) => s.toLowerCase().replace(/\s+/g, "-");
 const pill = (s) => '<span class="pill ' + css(s) + '">' + e(s) + "</span>";
@@ -397,6 +413,26 @@ function render() {
     : '<p class="empty">No files imported. Choose one or more reports above.</p>';
   renderBreakdown();
   renderTests();
+  renderSharedHistory();
+}
+function renderSharedHistory() {
+  const ci = files.some((f) => !f.locked) ? null : release.ci;
+  const history = ci?.file?.history || [];
+  $("executionHistory").hidden = !history.length;
+  $("historyBody").innerHTML = history.map((entry) =>
+    "<tr><td>" + e(entry.provider) + "<small>" + e(entry.job) +
+    "</small></td><td>" + entry.attempt + "</td><td>" +
+    e(entry.executionId) + "<small>" + e(entry.ranAt) +
+    "</small></td><td>" + pill(entry.state) + "</td><td>" +
+    entry.passed + " / " + entry.total +
+    (entry.failed ? "<small>" + entry.failed + " failed</small>" : "") +
+    "</td></tr>",
+  ).join("");
+  $("expectedJobList").replaceChildren(...(ci?.file?.jobs || []).map((job) => {
+    const line = document.createElement("li");
+    line.textContent = job.provider + " / " + job.job + " · " + job.state;
+    return line;
+  }));
 }
 function renderModel() {
   const { rows, issues, represented, planned, satisfied } = model;
@@ -880,6 +916,9 @@ function settingsKey() {
       "localProvider",
       "localExecution",
       "localRanAt",
+      "localJob",
+      "localAttempt",
+      "localBuildStartedAt",
     ].map((id) => $(id).value),
   ]);
 }
@@ -899,6 +938,9 @@ async function stageFiles(list) {
   const format = $("formatSelect").value;
   const provider = $("localProvider").value.trim() || "Local file";
   const execution = $("localExecution").value.trim() || build;
+  const job = $("localJob").value.trim();
+  const attempt = Number($("localAttempt").value || "1");
+  let duplicateFiles = 0;
   let bytes = 0,
     cases = 0;
   if (list.length > 200) errors.push("Choose at most 200 files at a time.");
@@ -911,8 +953,10 @@ async function stageFiles(list) {
         raw = decode(buffer);
       const fp = await fingerprint(buffer, raw);
       if (generation !== epoch) return;
-      if ([...files, ...entries].some((x) => x.fingerprint === fp))
-        throw Error("Duplicate file contents.");
+      if ([...files, ...entries].some((x) => x.fingerprint === fp)) {
+        duplicateFiles++;
+        continue;
+      }
       let data;
       if (raw.trim().startsWith("{")) {
         try {
@@ -924,7 +968,7 @@ async function stageFiles(list) {
       let parsed;
       if (hasBundleShape(data)) {
         parsed = refineSharedScope(
-          readShared(
+          readEvidence(
             data,
             space.id,
             release.version.id,
@@ -963,7 +1007,8 @@ async function stageFiles(list) {
         parsed.sources = [
           {
             provider,
-            job: f.name,
+            job: job || f.name,
+            attempt,
             executionId: execution || checkedBuild,
             build: checkedBuild,
             ranAt: timestamp,
@@ -975,7 +1020,7 @@ async function stageFiles(list) {
           ...t,
           runId: t.runId || execution || checkedBuild,
           evidenceSource: provider,
-          evidenceJob: f.name,
+          evidenceJob: job || f.name,
           evidenceBuild: checkedBuild,
           evidenceAt: timestamp,
         }));
@@ -994,6 +1039,10 @@ async function stageFiles(list) {
   staged = entries;
   stageErrors = errors;
   showStage(staged, stageErrors);
+  if (duplicateFiles) {
+    $("fileNotice").hidden = false;
+    $("fileNotice").textContent = duplicateFiles + " duplicate file(s) already present.";
+  }
 }
 $("reportFile").addEventListener("change", (ev) =>
   stageFiles([...ev.target.files]),
@@ -1012,6 +1061,9 @@ for (const id of [
   "localProvider",
   "localExecution",
   "localRanAt",
+  "localJob",
+  "localAttempt",
+  "localBuildStartedAt",
   ...Array.from(
     document.querySelectorAll("#contextDetails input,#contextDetails select"),
     (el) => el.id,
@@ -1105,6 +1157,31 @@ $("saveBundle").onclick = () => {
     status.textContent = error.message;
   }
 };
+$("useSharedBuild").onclick = () => {
+  const ci = release.ci;
+  $("localBuild").value = ci.build;
+  $("localBuildStartedAt").value = ci.file.buildStartedAt;
+  if (selectedFiles.length) stageFiles(selectedFiles);
+};
+$("saveRun").onclick = () => {
+  const status = $("shareStatus");
+  status.hidden = false;
+  try {
+    const local = files.filter((f) => !f.locked);
+    const combined = prepareLocalBundle(local);
+    const bundle = makeRun({
+      ...combined,
+      buildStartedAt: $("localBuildStartedAt").value.trim(),
+      expectedJobs: combined.build === release.ci?.build
+        ? release.ci.file.expectedJobs || [] : [],
+    }, local.flatMap((f) => f.sources));
+    download("evidence-" + bundle.versionId + "-run-local-" + Date.now() + ".json",
+      serializeBundle(bundle), "application/json");
+    status.textContent = "Run downloaded. Review it and attach it to the evidence issue to consolidate with matching jobs.";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+};
 function metadata() {
   const visible = activeFiles();
   const local = visible.some((f) => !f.locked);
@@ -1138,8 +1215,9 @@ function metadata() {
           (visible.find((f) => !f.locked).build || "unverified build")
         : release.ciError || "No shared CI evidence.",
   ];
+  notes.push(...(ci?.file?.ingestionWarnings || []));
   return {
-    demo,
+    demo: preview || sampleMode,
     model,
     name: space.key + " / " + release.version.name,
     date: new Date().toISOString().slice(0, 10),
@@ -1293,8 +1371,10 @@ function confirmClear(action) {
   };
   $("leave").showModal();
 }
-async function load(id, refresh = false) {
-  epoch++;
+async function load(id, refresh = false, selectedBuild = "") {
+  const generation = ++epoch;
+  const currentApi = api;
+  const currentSample = sampleMode;
   $("report").hidden = true;
   $("loading").hidden = false;
   $("loading").textContent = "Loading release scope…";
@@ -1303,9 +1383,13 @@ async function load(id, refresh = false) {
   toggleExport(false);
   try {
     if (refresh || !space) {
-      space = await project();
+      const nextSpace = await (currentSample ? sampleHost.project() : project());
+      if (generation !== epoch) return;
+      space = nextSpace;
       $("projectKey").textContent = space.key;
-      versions = await api.versions(space.id);
+      const nextVersions = await currentApi.versions(space.id);
+      if (generation !== epoch) return;
+      versions = nextVersions;
       $("version").replaceChildren(
         ...versions.map(
           (v) => new Option(v.name + (v.released ? " · Released" : ""), v.id),
@@ -1318,18 +1402,20 @@ async function load(id, refresh = false) {
       );
     const version =
       versions.find((v) => String(v.id) === String(id)) || versions[0];
+    const same = release?.version.id === version.id;
+    const requestedBuild = selectedBuild || (same ? release.selectedBuild : "") || "";
     $("version").value = version.id;
     const [items, result] = await Promise.all([
-      api.scope(space.id, version.id),
-      api
-        .ci(space.id, version.id)
+      currentApi.scope(space.id, version.id),
+      currentApi
+        .ci(space.id, version.id, { build: requestedBuild })
         .then((ci) => ({ ci }))
         .catch((err) => ({
           ciError: err.message || "Unable to read CI evidence.",
         })),
     ]);
+    if (generation !== epoch) return;
     const synced = new Date().toISOString();
-    const same = release?.version.id === version.id;
     const risks = new Map(
       items.map((i) => {
         const priority = i.fields.priority?.name || "Unspecified";
@@ -1348,6 +1434,7 @@ async function load(id, refresh = false) {
       requireAllLevels: same ? release.requireAllLevels : false,
       age: same ? release.age : 7,
       synced,
+      selectedBuild: requestedBuild,
     };
     files = [
       {
@@ -1370,22 +1457,26 @@ async function load(id, refresh = false) {
     resetFilters();
     if (!same)
       for (const x of document.querySelectorAll(
-        "#contextDetails input,#contextDetails select,#ctxTestLevel,#ctxExecutionType,#localBuild,#localProvider,#localExecution,#localRanAt",
+        "#contextDetails input,#contextDetails select,#ctxTestLevel,#ctxExecutionType,#localBuild,#localProvider,#localExecution,#localRanAt,#localJob,#localAttempt,#localBuildStartedAt",
       ))
         x.value = "";
     $("sync").textContent =
-      (preview ? "Simulated data" : "Synced") +
+      (preview || sampleMode ? "Simulated data" : "Synced") +
       " · " +
       new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     render();
     $("loading").hidden = true;
     $("report").hidden = false;
   } catch (error) {
+    if (generation !== epoch) return;
+    $("onboarding").hidden = false;
     $("loading").textContent =
       error.message || "Jira could not load. Check permissions and refresh.";
   } finally {
-    $("version").disabled = !versions.length;
-    $("reload").disabled = false;
+    if (generation === epoch) {
+      $("version").disabled = !versions.length;
+      $("reload").disabled = false;
+    }
   }
 }
 $("version").onchange = () => {
@@ -1393,6 +1484,30 @@ $("version").onchange = () => {
   confirmClear(() => load(id));
 };
 $("reload").onclick = () => confirmClear(() => load($("version").value, true));
+$("sharedBuild").onchange = () => {
+  const build = $("sharedBuild").value;
+  confirmClear(() => load($("version").value, false, build));
+};
+$("trySample").onclick = () => confirmClear(() => {
+  jiraVersion = $("version").value;
+  sampleMode = true;
+  api = jira(sampleHost.request);
+  space = release = null;
+  versions = [];
+  files = [];
+  clearStage();
+  location.hash = "overview";
+  load();
+});
+$("exitSample").onclick = () => confirmClear(() => {
+  sampleMode = false;
+  api = jira(request);
+  space = release = null;
+  versions = [];
+  files = [];
+  clearStage();
+  load(jiraVersion, true);
+});
 $("settings").onclick = () => {
   $("age").value = release.age;
   $("vmStrict").checked = release.requireAllLevels;
@@ -1430,7 +1545,7 @@ document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("[data-key]");
   if (!b || !release.items.some((i) => i.key === b.dataset.key)) return;
   try {
-    await openIssue(b.dataset.key);
+    await (sampleMode ? sampleHost.openIssue(b.dataset.key) : openIssue(b.dataset.key));
   } catch {
     $("issuePreview").textContent =
       "Could not open " + b.dataset.key + ". Check Jira permissions.";

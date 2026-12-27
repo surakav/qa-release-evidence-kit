@@ -4,7 +4,6 @@ import {
   BUNDLE_SCHEMA,
   hasBundleShape,
   makeSharedBundle,
-  readShared,
   reconcileReportScope,
   records,
   serializeBundle,
@@ -12,6 +11,8 @@ import {
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { RUN_SCHEMA, canonical, makeRun, readEvidence } from "../ui/ingestion.mjs";
 globalThis.DOMParser = class extends DOMParser {
   constructor() {
     super({
@@ -22,6 +23,9 @@ globalThis.DOMParser = class extends DOMParser {
   }
 };
 export async function makeBundle(paths, env) {
+  const mode = env.EVIDENCE_MODE || "combined";
+  if (!["combined", "incremental"].includes(mode))
+    throw Error("EVIDENCE_MODE must be combined or incremental.");
   const {
     JIRA_PROJECT_ID: projectId,
     JIRA_VERSION_ID: versionId,
@@ -79,6 +83,7 @@ export async function makeBundle(paths, env) {
       "executionId",
       "ranAt",
       "build",
+      "attempt",
     ]);
     if (
       !context ||
@@ -101,7 +106,7 @@ export async function makeBundle(paths, env) {
     if (hasBundleShape(envelope)) {
       if (Object.keys(context).length)
         throw Error("Combined evidence already contains source metadata.");
-      const imported = readShared(
+      const imported = readEvidence(
         envelope,
         projectId,
         versionId,
@@ -109,7 +114,7 @@ export async function makeBundle(paths, env) {
         build,
       );
       sources.push(
-        ...(envelope.schema === BUNDLE_SCHEMA
+        ...([BUNDLE_SCHEMA, RUN_SCHEMA].includes(envelope.schema)
           ? imported.sources
           : [
               {
@@ -131,9 +136,10 @@ export async function makeBundle(paths, env) {
         "Only test reports are accepted. Jira supplies the baseline.",
       );
     sources.push({
-      provider: context.provider || "Report file",
-      job: context.job || basename(path),
-      executionId: context.executionId || build,
+      provider: context.provider || env.EVIDENCE_SOURCE || "Report file",
+      job: context.job || env.EVIDENCE_JOB || basename(path),
+      executionId: context.executionId || env.EVIDENCE_EXECUTION_ID || build,
+      attempt: Number(context.attempt || env.EVIDENCE_ATTEMPT || "1"),
       build: reconcileReportScope(report, {
         projectId,
         versionId,
@@ -144,9 +150,14 @@ export async function makeBundle(paths, env) {
       tests: records(report.tests),
     });
   }
-  return serializeBundle(
-    makeSharedBundle({ projectId, versionId, build, ranAt }, sources),
-  );
+  const scope = { projectId, versionId, build, ranAt };
+  return serializeBundle(mode === "incremental"
+    ? makeRun({
+        ...scope,
+        buildStartedAt: env.EVIDENCE_BUILD_STARTED_AT,
+        expectedJobs: JSON.parse(env.EVIDENCE_EXPECTED_JOBS || "[]"),
+      }, sources)
+    : makeSharedBundle(scope, sources));
 }
 
 export async function upload(body, env, send = fetch, { verify = false } = {}) {
@@ -161,7 +172,7 @@ export async function upload(body, env, send = fetch, { verify = false } = {}) {
     throw Error("Set JIRA_EMAIL, JIRA_API_TOKEN and JIRA_TICKET.");
   if (
     cloud
-      ? !/^[\da-f-]{36}$/i.test(cloud)
+      ? !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(cloud)
       : !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/i.test(site)
   )
     throw Error(
@@ -183,12 +194,14 @@ export async function upload(body, env, send = fetch, { verify = false } = {}) {
       redirect: "error",
       signal: AbortSignal.timeout(20000),
     });
-  const check = await sendJira(root + "?fields=labels,project");
+  const check = await sendJira(root + "?fields=labels,project,attachment");
   if (!check.ok)
     throw Error("CI ticket lookup failed (HTTP " + check.status + ").");
   const { fields } = await check.json();
-  const bundle = JSON.parse(body);
-  const parsed = readShared(
+  const input = JSON.parse(body);
+  const bundle = input.schema === RUN_SCHEMA ? makeRun(input, input.reports) : input;
+  const payload = bundle.schema === RUN_SCHEMA ? serializeBundle(bundle) : body;
+  const parsed = readEvidence(
     bundle,
     bundle.projectId,
     bundle.versionId,
@@ -200,9 +213,29 @@ export async function upload(body, env, send = fetch, { verify = false } = {}) {
     !fields.labels?.includes("release-evidence-ci")
   )
     throw Error("CI ticket project or label does not match.");
-  const filename = "evidence-" + bundle.versionId + "-" + Date.now() + ".json";
+  const run = bundle.schema === RUN_SCHEMA;
+  const fingerprint = run
+    ? createHash("sha256").update(canonical(bundle)).digest("hex")
+    : "";
+  const filename = "evidence-" + bundle.versionId + "-" +
+    (run ? "run-" + fingerprint : Date.now()) + ".json";
+  if (run) {
+    if (!Array.isArray(fields.attachment))
+      throw Error("Evidence attachment permissions could not be verified.");
+    const existingRuns = fields.attachment.filter((a) => a.filename === filename);
+    for (const existing of existingRuns) {
+      if (!/^\d+$/.test(String(existing.id))) throw Error("Invalid attachment metadata.");
+      const prior = await sendJira(
+        base + "/attachment/content/" + existing.id + "?redirect=false",
+      );
+      if (!prior.ok) throw Error("Existing evidence could not be verified.");
+      if (canonical(JSON.parse(await prior.text())) !== canonical(bundle))
+        throw Error("An existing run conflicts with this upload.");
+    }
+    if (existingRuns.length) return parsed.tests.length;
+  }
   const form = new FormData();
-  form.append("file", new Blob([body], { type: "application/json" }), filename);
+  form.append("file", new Blob([payload], { type: "application/json" }), filename);
   const response = await sendJira(root + "/attachments", {
     method: "POST",
     headers: { "X-Atlassian-Token": "no-check" },
@@ -224,29 +257,28 @@ export async function upload(body, env, send = fetch, { verify = false } = {}) {
     );
     if (!readback.ok)
       throw Error("Attachment readback failed (HTTP " + readback.status + ").");
-    if ((await readback.text()) !== body)
+    if ((await readback.text()) !== payload)
       throw Error("Uploaded attachment does not match the verified bundle.");
-    console.log(
-      "Verified Jira attachment " + saved.id + " (" + filename + ").",
-    );
+    console.log("Evidence attachment verified.");
   }
   return parsed.tests.length;
+}
+async function main() {
+  const [mode, ...paths] = process.argv.slice(2);
+  if (!["--upload", "--dry-run"].includes(mode))
+    throw Error("Choose --dry-run or --upload and supply report paths.");
+  const body = await makeBundle(paths, process.env);
+  if (mode === "--upload")
+    console.log("Uploaded " +
+      (await upload(body, process.env, fetch, { verify: true })) + " results.");
+  else process.stdout.write(body + "\n");
 }
 if (
   process.argv[1] &&
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
-  const [mode, ...paths] = process.argv.slice(2);
-  if (!["--upload", "--dry-run"].includes(mode))
-    throw Error(
-      "Usage: node scripts/ci.mjs --dry-run|--upload report.json [report.xml ...]",
-    );
-  const body = await makeBundle(paths, process.env);
-  if (mode === "--upload")
-    console.log(
-      "Uploaded " +
-        (await upload(body, process.env, fetch, { verify: true })) +
-        " results.",
-    );
-  else process.stdout.write(body + "\n");
+  main().catch(() => {
+    console.error("Evidence operation failed. Check report format, build metadata and Jira permissions.");
+    process.exitCode = 1;
+  });
 }

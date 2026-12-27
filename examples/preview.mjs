@@ -1,5 +1,5 @@
 import { DEMO_FILES } from "../ui/samples.mjs";
-import { makeSharedBundle } from "../ui/bundle.mjs";
+import { makeRun } from "../ui/ingestion.mjs";
 import { parseInput } from "../ui/formats.mjs";
 export const preview = true;
 export async function project() {
@@ -80,8 +80,12 @@ function bundle(v) {
       })),
     };
   });
-  return makeSharedBundle(
-    { projectId: "10100", versionId: v, build, ranAt },
+  return makeRun(
+    {
+      projectId: "10100", versionId: v, build, ranAt,
+      buildStartedAt: stamp(2),
+      expectedJobs: sources.map(({ provider, job }) => ({ provider, job })),
+    },
     sources,
   );
 }
@@ -101,7 +105,7 @@ export async function request(url, opts) {
           fields: {
             attachment: ["203", "204"].map((v) => ({
               id: v,
-              filename: "evidence-" + v + "-example.json",
+              filename: "evidence-" + v + "-run-example.json",
               size: 9000,
               created: stamp(1),
               author: { displayName: "QA pipeline" },
